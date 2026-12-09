@@ -1,2 +1,259 @@
-# flexsim-reverse-logistics
-Reverse logistics and reusable packaging simulation built with FlexSim and FlexScript, featuring product routing, queue time monitoring, resource dispatching, and estimates of energy consumption and carbon savings.
+[README.md](https://github.com/user-attachments/files/36072117/README.md)
+# FlexSim Reverse Logistics Simulation
+
+## 智慧製造應用與循環包裝模擬
+
+使用 **FlexSim 2027** 與 **FlexScript** 建立退貨處理及循環包裝的離散事件模擬模型，涵蓋商品分級、檢驗整新、包裝清洗乾燥與重新出貨。
+
+專案將智慧製造中的流程監控與資源調度概念應用於逆向物流，透過跨站等待時間紀錄、優先拉取、多能工支援及統計儀表板，觀察商品排隊與資源使用情形。模型也支援退貨率參數切換，可作為後續負載測試與方案比較的基礎。
+
+> 本專案屬於流程模擬與作品集展示。數位孿生相關內容著重於虛擬流程建模與情境模擬，尚未與實際設備或倉儲系統進行資料同步。
+
+## 技術與開發環境
+
+| 項目 | 使用內容 |
+| --- | --- |
+| 模擬平台 | Autodesk FlexSim 2027 |
+| 腳本語言 | FlexScript |
+| 模擬方法 | 離散事件模擬 Discrete Event Simulation |
+| 流程控制 | 物件觸發器、延遲訊息、條件分流與拉取策略 |
+| 狀態與統計 | 物品及設備標籤 Labels |
+| 資料呈現 | FlexSim Dashboard |
+| 應用領域 | 智慧製造流程模擬、逆向物流、循環包裝、數位孿生概念 |
+| 開發環境 | Windows，模型時間單位為毫秒 ms |
+
+主要執行檔案為 FlexSim 模型檔 `.fsm`。自訂程式放在模型物件的觸發器與屬性中，使用 FlexSim 開啟及執行。
+
+## 主要功能
+
+### 商品與包裝分開處理
+
+退貨拆包後分成商品線與包裝線。商品進行檢驗與分級，包裝進行清洗與乾燥。兩邊完成後，系統等待一件合格商品與一個合格包裝到齊，再重新包裝出貨。
+
+### A B C 商品分級
+
+| 等級 | 設定機率 | 處理方式 | 設定作業時間 |
+| --- | --- | --- | --- |
+| A | 60% | 貼標後進入重裝流程 | 貼標 10 秒 |
+| B | 30% | 整新後進行複檢 | 整新 120 秒、複檢 30 秒 |
+| C | 10% | 拆解回收 | 拆解 60 秒 |
+
+分級比例為抽樣機率，單次少量試跑的實際比例可能不同。B 級複檢目前假設通過。
+
+### 跨站等待時間監控
+
+將每件商品已完成的暫存區等待時間保存在物品標籤中，物品換站後保留累計值。在當前暫存區等待時，另行計算尚未結算的等待時間。
+
+- 已結算等待：物品離開暫存區時寫回累計值。
+- 即時等待：已結算等待加上目前暫存區的等待時間。
+- 20 小時提醒：達到門檻時標記 `Warn20h`。
+- 24 小時超時：達到門檻時標記 `Over24h`。
+
+Q-Time 在本模型中只計算指定暫存區內的等待，不包含加工時間、運輸時間或加工機內等待作業員的時間。
+
+### 等待較久的商品優先進站
+
+加工機的輸入拉取策略以累計等待時間為比較值，優先拉取等待較久的候選物品。此策略不會中斷已開始的加工工作。
+
+```cpp
+getlabelnum(item, "WaitTotal_ms") + time() - getentrytime(item)
+```
+
+### 多能工與備援檢驗
+
+檢驗與整新共用多能工，檢驗任務採較高派工優先權。檢驗派工區依待處理件數切換備援檢驗站的輸入狀態。
+
+| 檢驗派工區待處理件數 | 備援站狀態 |
+| --- | --- |
+| 大於 15 件 | 開啟輸入 |
+| 9 至 15 件 | 維持目前狀態 |
+| 小於或等於 8 件 | 關閉輸入 |
+
+雙門檻設定用來避免待處理件數在臨界值附近時頻繁切換。備援站仍使用共用人員，實際處理能力取決於人員與設備的可用狀況。
+
+### 循環包裝與資源統計
+
+記錄出貨件數、循環包裝使用件數、輸送帶與清洗機耗電，以及清洗用水。再依設定係數估算少用的紙箱重量與包裝相關減碳量，集中顯示於儀表板。
+
+## 模型流程
+
+```mermaid
+flowchart TD
+    R["退貨來源與等待區"] --> U["拆包區"]
+    U --> P["商品檢驗與分流"]
+    U --> W["包裝清洗與乾燥"]
+    P --> A["A 級貼標"]
+    P --> B["B 級整新與複檢"]
+    P --> C["C 級拆解回收"]
+    A --> G["良品待重裝"]
+    B --> G
+    W --> K["包裝待重包"]
+    G --> M["商品與包裝配對"]
+    K --> M
+    M --> S["重新包裝與出貨"]
+```
+
+商品線與包裝線分別使用上層及下層輸送帶。兩條線的作業時間不同，先完成的一方會在重裝前等待。
+
+## FlexScript 實作方式
+
+### 事件觸發器
+
+| 觸發器 | 本專案用途 |
+| --- | --- |
+| On Reset | 初始化統計、設備狀態與監控排程 |
+| On Entry | 記錄清洗開始、累計用水或出貨件數 |
+| On Exit | 結算物品在暫存區的等待時間 |
+| On Process Finish | 結算已完成清洗週期的運轉時間 |
+| On Message | 定期檢查待處理量、等待時間與資源統計 |
+
+### 等待時間的核心計算
+
+以下為出口觸發器的核心節錄。物品標籤的初始化、上次等待與即時顯示更新，由模型中的完整觸發器處理。
+
+```cpp
+Object waitItem = param(1);
+double thisWait = time() - getentrytime(waitItem);
+double totalWait =
+    getlabelnum(waitItem, "WaitTotal_ms") + thisWait;
+
+setlabelnum(waitItem, "WaitTotal_ms", totalWait);
+setlabelnum(waitItem, "WaitHours", totalWait / 3600000.0);
+
+if (totalWait >= 86400000.0)
+{
+    setlabelnum(waitItem, "Over24h", 1);
+}
+```
+
+累計值在離站時結算一次。定期監控只更新即時等待標籤，避免重複累加同一段等待時間。
+
+### 訊息分工
+
+訊息編號為本專案自訂識別碼，監控間隔為 1,000 ms 的模擬時間。
+
+| 訊息編號 | 處理位置 | 用途 |
+| --- | --- | --- |
+| `9001` | 檢驗派工區 | 檢查備援啟停條件與區內物品等待時間 |
+| `9108` | 其餘受監控的商品暫存區 | 更新即時等待與提醒標記 |
+| `9208` | 退貨來源 | 接收良品或拆解完成端的 Q-Time 統計 |
+| `9400` | 退貨來源 | 定期更新能源與包裝減量及減碳估算 |
+
+## 開啟與執行
+
+1. 在 Windows 開啟 **FlexSim 2027**。
+2. 透過「檔案 → 開啟」載入本專案的 `.fsm` 模型檔。
+3. 雙擊「退貨來源」，展開「標籤」，確認 `ReturnRatePct` 設為 `30` 或 `40`。
+4. 按「重置」，將模擬時間及累計統計歸零。
+5. 按「執行」觀察流程，或設定停止時間後使用「掠過」加快模擬。
+6. 查看「逆向物流與 ESG 監控」儀表板，觀察出貨、等待與資源統計。
+
+切換情境前先保存本次結果，再重置模型。若要比較不同退貨率，兩組需採相同模擬期間及其餘設定。
+
+### 退貨率情境
+
+假設訂單量固定，並將原本每 60 秒一件定義為 30% 退貨率基準。來源的到達間隔使用以下運算式，欄位單位保持 ms。
+
+```cpp
+60000.0 * 30.0 / getlabelnum(Model.find("退貨來源"), "ReturnRatePct")
+```
+
+| `ReturnRatePct` | 到達間隔 | 設定到貨率 |
+| --- | --- | --- |
+| 30 | 60,000 ms | 每小時 60 件 |
+| 40 | 45,000 ms | 每小時 80 件 |
+
+此設定用來產生負載情境，未另外模擬訂單來源或由實際訂單計算退貨比例。`ReturnRatePct` 需大於零。
+
+一週比較採連續 **168 小時**，即 **604,800,000 ms**。設定停止時間時，應依欄位顯示的單位換算。
+
+## 儀表板指標
+
+| 分類 | 主要指標 |
+| --- | --- |
+| 作業進度 | `ReturnCount`、`ShipmentCount`、`ScrapDoneCount` |
+| 等待監控 | `Within24hRatePct`、`Over24hCount`、`MaxWaitHours` |
+| 循環包裝 | `ReuseBoxUseCount`、`ReuseRatePct` |
+| 能源與用水 | `Conveyor_kWh`、`Washer_kWh`、`TotalEnergy_kWh`、`Water_L` |
+| 包裝減量與減碳 | `AvoidedPaper_kg`、`PackageCO2Saved_kg`、`PaperSavedPer1000Returns_kg`、`CO2SavedPer1000Returns_kg` |
+
+- `Within24hRatePct` 以已完成 Q-Time 統計的商品為分母，不包含仍在流程中且尚未完成統計的商品。
+- `ReuseRatePct` 代表已完成出貨中採用循環包裝的比例。
+- 每千件退貨的指標，以累計退貨件數 `ReturnCount` 正規化，會受到當時在製品數量影響。
+
+## 能源與減碳估算
+
+### 示範參數
+
+| 參數 | 設定值 |
+| --- | --- |
+| 上層輸送帶功率 | 0.37 kW |
+| 下層輸送帶功率 | 0.37 kW |
+| 清洗機功率 | 3 kW |
+| 每次清洗用水 | 5 L |
+| 每個新紙箱重量 | 0.30 kg |
+| 每個新紙箱碳排 | 0.50 kgCO₂e |
+| 循環包裝製造與報廢碳排 | 6 kgCO₂e／個 |
+| 循環包裝預計使用次數 | 50 次 |
+| 電力排放係數 | 0.50 kgCO₂e／kWh |
+
+功率、用水、包裝重量與碳排係數皆為示範假設，並非設備實測值或官方排放係數。
+
+### 計算方式
+
+- 電能 kWh ＝ 功率 kW × 運轉時間 ms ÷ 3,600,000。
+- 少用的紙箱重量 ＝ 循環包裝出貨件數 × 單一紙箱重量。
+- 循環包裝分攤碳排 ＝ 循環包裝出貨件數 × 6 ÷ 50。
+- 清洗用電碳排 ＝ 清洗機耗電 × 電力排放係數。
+- 包裝減碳估算 ＝ 被取代的新紙箱碳排 − 循環包裝分攤碳排 − 清洗用電碳排。
+
+輸送帶假設持續運轉，清洗機只計清洗中的運轉時間，用水則在每次清洗開始時計入。包裝減碳估算會計入當時累計的清洗耗電，包含已洗但尚未出貨的包裝。
+
+碳排比較未納入運輸、水處理等項目。輸送帶耗電列於總能源統計中，包裝減碳比較則假設兩方案的輸送帶用電相同，因此不列入碳排差額。估算範圍為包裝與清洗相關項目，未涵蓋完整生命週期。
+
+### 短時間功能試跑範例
+
+| 指標 | 儀表板顯示值 |
+| --- | --- |
+| 退貨件數 | 9 件 |
+| 出貨件數 | 7 件 |
+| 循環包裝出貨件數 | 7 件 |
+| 總耗電 | 0.40 kWh |
+| 用水 | 40 L |
+| 少用的紙箱重量 | 2.10 kg |
+| 包裝減碳估算 | 2.51 kgCO₂e |
+
+此範例用於確認模型計數、公式及儀表板能連動。數字經四捨五入，屬短時間試跑結果，尚不足以判斷一週負載能力或改善幅度。
+
+## 目前進度與後續工作
+
+已完成商品與包裝雙線流程、分級處理、共用人員派工、備援啟停、Q-Time 監控、循環包裝出貨統計、資源估算及儀表板，並確認退貨率參數切換可運作。
+
+後續規劃：
+
+- 保存並比較 30% 與 40% 退貨率各一週的模擬結果。
+- 分析清洗站的等待與上游回堵情形。
+- 比較增設清洗設備、擴充暫存區及外包方案。
+- 進一步納入設備及人力成本，評估方案的成本與表現。
+- 以實際作業資料校正參數，並評估設備或倉儲資料串接。
+
+## 模型範圍
+
+- 自動分流與派工採事件觸發及規則判斷。
+- 循環包裝統計目前代表出貨採用情形，尚未追蹤同一個箱子的多輪回收。
+- 設備故障、班表及停機維護尚未納入。
+- 加工時間與資源用量以設定值模擬，正式應用需以現場資料校正。
+- 一週負載比較及成本效益分析仍待完成，尚未判定最佳改善方案。
+
+## 技術標籤
+
+`FlexSim` · `FlexScript` · `Discrete Event Simulation` · `Smart Manufacturing` · `Reverse Logistics` · `Digital Twin Concepts` · `Reusable Packaging` · `Resource Scheduling` · `Data Visualization`
+
+## 參考文件
+
+- [FlexSim 事件與觸發器](https://docs.flexsim.com/en/23.0/ModelLogic/EventsStatesTriggers/KeyConceptsEvents/KeyConceptsEvents.html)
+- [FlexScript 標籤與 treenode API](https://docs.flexsim.com/en/20.2/Reference/CodingInFlexSim/FlexScriptAPIReference/Tree/treenode.html)
+- [FlexSim 儀表板與圖表概念](https://docs.flexsim.com/en/21.2/GettingData/StandardDataGathering/KeyConceptsDashboards/KeyConceptsDashboards.html)
+- [FlexSim 來源與到達間隔](https://docs.flexsim.com/en/22.2/Reference/PropertiesPanels/FixedResourcePanels/Source/Source.html)
+
+參考連結為相應版本的官方機制說明，本專案開發與展示環境為 FlexSim 2027。
